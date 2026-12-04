@@ -8,11 +8,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip and inspect files
+      - name: Unzip and patch files
         run: |
           unzip music-az-bot-exact.zip -d ./bot
-          echo "=== ФАЙЛЫ В АРХИВЕ ==="
-          find ./bot -maxdepth 2
+          PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
+          cd "$PROJECT_DIR"
+          
+          # ИСПРАВЛЕНИЕ: Добавляем недостающий экспорт переменных в helpers.js
+          echo "export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';" >> tgcloud/lib/helpers.js
+          
+          echo "=== ПРОВЕРКА, ЧТО ИСПРАВЛЕНИЕ ПРИМЕНИЛОСЬ ==="
+          tail -n 2 tgcloud/lib/helpers.js
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -28,7 +34,5 @@ jobs:
         run: |
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
-
-          echo "Принудительный деплой в Telegram..."
           npx tgcloud push --force
           npx tgcloud migrate --yes
