@@ -1,0 +1,27 @@
+name: Deploy Bot
+on: workflow_dispatch
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip bot files
+        run: |
+          unzip music-az-bot.zip
+          ls -la
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Deploy to Telegram Serverless
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+        run: |
+          cd music-az-bot
+          npx tgcloud@latest push
+          npx tgcloud@latest migrate --yes
