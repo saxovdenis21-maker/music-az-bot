@@ -14,7 +14,6 @@ jobs:
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
           
-          # Фикс экспорта и конфига
           echo "export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';" >> tgcloud/lib/helpers.js
           
           cat > tgcloud/lib/config.js << 'EOF'
@@ -26,14 +25,14 @@ jobs:
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
           EOF
 
-          # ИСПРАВЛЕНИЕ: Перезаписываем message.js (добавляем меню)
+          # Перезаписываем message.js с поддержкой изменения расписания
           cat > tgcloud/handlers/message.js << 'EOF'
           import { db } from 'sdk';
           import { eq, asc } from 'sdk/db';
           import { api } from 'sdk';
           import { tracks, submissions, posts, settings } from '../schema.js';
           import { ADMIN_IDS } from '../lib/config.js';
-          import { isAdmin, nowIso, setSetting, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
+          import { isAdmin, nowIso, setSetting, getMusicTimes, getPostTimes, parseTimes, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
 
           async function ensureDefaults() {
             for (const [k, v] of [['music_times', DEFAULT_MUSIC_TIMES], ['post_times', DEFAULT_POST_TIMES]]) {
@@ -69,7 +68,7 @@ jobs:
               inline_keyboard: [
                 [{ text: '▶️ Опубликовать трек сейчас', callback_data: 'm:pub' }],
                 [{ text: '▶️ Опубликовать пост сейчас', callback_data: 'm:ppub' }],
-                [{ text: '⏰ Расписание (сброс)', callback_data: 'sch:reset' }, { text: '📅 Посты (сброс)', callback_data: 'psch:reset' }]
+                [{ text: '⚙️ Помощь по расписанию', callback_data: 'm:help' }]
               ]
             };
           }
@@ -84,15 +83,42 @@ jobs:
               if (text === '/id') return api.sendMessage({ chat_id: message.chat.id, text: `Ваш ID: ${uid}` });
               
               if (isAdmin(uid)) {
-                await api.sendMessage({ 
-                  chat_id: message.chat.id, 
-                  text: '👑 Панель администратора:', 
-                  reply_markup: mainMenu() 
-                });
+                await api.sendMessage({ chat_id: message.chat.id, text: '👑 Панель администратора:', reply_markup: mainMenu() });
               } else {
                 await api.sendMessage({ chat_id: message.chat.id, text: '🎵 Пришлите аудио — после одобрения оно уйдёт в канал.' });
               }
               return;
+            }
+
+            // Просмотр текущего расписания
+            if (text === '/schedule') {
+              if (!isAdmin(uid)) return;
+              const mt = await getMusicTimes();
+              const pt = await getPostTimes();
+              return api.sendMessage({ 
+                chat_id: message.chat.id, 
+                text: `🎵 Музыка: ${mt.join(', ')}\n📝 Посты: ${pt.join(', ')}\n🌍 Часовой пояс: Europe/Moscow\n\nЧтобы изменить, напишите:\n/set_music_time 09:00 14:00\n/set_post_time 12:00 18:00` 
+              });
+            }
+
+            // Изменение расписания музыки
+            if (text.startsWith('/set_music_time')) {
+              if (!isAdmin(uid)) return;
+              const timesStr = text.replace('/set_music_time', '').trim();
+              const parsed = parseTimes(timesStr);
+              if (!parsed.length) return api.sendMessage({ chat_id: message.chat.id, text: '❌ Ошибка формата. Пример: /set_music_time 10:00 15:00 20:00' });
+              await setSetting('music_times', parsed.join(','));
+              return api.sendMessage({ chat_id: message.chat.id, text: `✅ Расписание музыки обновлено: ${parsed.join(', ')}` });
+            }
+
+            // Изменение расписания постов
+            if (text.startsWith('/set_post_time')) {
+              if (!isAdmin(uid)) return;
+              const timesStr = text.replace('/set_post_time', '').trim();
+              const parsed = parseTimes(timesStr);
+              if (!parsed.length) return api.sendMessage({ chat_id: message.chat.id, text: '❌ Ошибка формата. Пример: /set_post_time 12:00 18:00' });
+              await setSetting('post_times', parsed.join(','));
+              return api.sendMessage({ chat_id: message.chat.id, text: `✅ Расписание постов обновлено: ${parsed.join(', ')}` });
             }
 
             if (text.startsWith('/')) return;
@@ -104,9 +130,7 @@ jobs:
                 await api.sendMessage({ chat_id: message.chat.id, text: `✅ В очередь: ${audio.title}` });
               } else {
                 await db.insert(submissions).values({
-                  ...audio, userId: uid,
-                  firstName: message.from.first_name || '', username: message.from.username || '',
-                  submittedAt: nowIso(), status: 'pending',
+                  ...audio, userId: uid, firstName: message.from.first_name || '', username: message.from.username || '', submittedAt: nowIso(), status: 'pending',
                 }).run();
                 const rows = await db.select().from(submissions).orderBy(asc(submissions.id)).all();
                 const row = rows[rows.length - 1];
@@ -114,13 +138,9 @@ jobs:
                 for (const aid of ADMIN_IDS) {
                   try {
                     await api.sendAudio({
-                      chat_id: aid, audio: audio.fileId, title: audio.title,
-                      performer: audio.performer || undefined,
+                      chat_id: aid, audio: audio.fileId, title: audio.title, performer: audio.performer || undefined,
                       caption: `📥 Заявка #${row.id}\nОт: ${message.from.first_name || ''}`,
-                      reply_markup: { inline_keyboard: [[
-                        { text: '✅ Одобрить', callback_data: `mod:a:${row.id}` },
-                        { text: '❌ Отклонить', callback_data: `mod:r:${row.id}` },
-                      ]] },
+                      reply_markup: { inline_keyboard: [[{ text: '✅ Одобрить', callback_data: `mod:a:${row.id}` }, { text: '❌ Отклонить', callback_data: `mod:r:${row.id}` }]] },
                     });
                   } catch (_) {}
                 }
@@ -131,12 +151,84 @@ jobs:
             if (isAdmin(uid)) {
               const post = extractPost(message);
               if (post) {
-                await db.insert(posts).values({
-                  sourceChatId: message.chat.id, sourceMessageId: message.message_id,
-                  kind: post.kind, preview: post.preview, addedAt: nowIso(),
-                }).run();
+                await db.insert(posts).values({ sourceChatId: message.chat.id, sourceMessageId: message.message_id, kind: post.kind, preview: post.preview, addedAt: nowIso() }).run();
                 await api.sendMessage({ chat_id: message.chat.id, text: '✅ Пост добавлен в очередь.' });
               }
+            }
+          }
+          EOF
+          
+          # Добавляем обработку кнопки "Помощь по расписанию" в callback_query.js
+          cat > tgcloud/handlers/callback_query.js << 'EOF'
+          import { db } from 'sdk';
+          import { eq, isNull, asc } from 'sdk/db';
+          import { api } from 'sdk';
+          import { tracks, posts, submissions } from '../schema.js';
+          import { TARGET_CHAT_ID } from '../lib/config.js';
+          import { isAdmin, nowIso, pickCaption, setRandomReaction } from '../lib/helpers.js';
+
+          async function publishMusic(fileId, title, performer) {
+            const caption = await pickCaption();
+            const msg = await api.sendAudio({ chat_id: TARGET_CHAT_ID, audio: fileId, title: title || undefined, performer: performer || undefined, caption, disable_notification: true });
+            await setRandomReaction(msg.message_id);
+            return msg;
+          }
+
+          export default async function (query) {
+            if (!query || !query.from) return;
+            const uid = query.from.id;
+            if (!isAdmin(uid)) return api.answerCallbackQuery({ callback_query_id: query.id, text: 'Нет доступа', show_alert: true });
+            await api.answerCallbackQuery({ callback_query_id: query.id });
+
+            const data = query.data || '';
+            const msg = query.message;
+            const edit = async (text) => { try { await api.editMessageText({ chat_id: msg.chat.id, message_id: msg.message_id, text }); } catch (_) {} };
+
+            if (data === 'm:help') {
+              return edit('⚙️ Управление расписанием:\n\nОтправьте команду в чат:\n/schedule — посмотреть текущее время\n/set_music_time 10:00 15:00 — изменить время музыки\n/set_post_time 12:00 18:00 — изменить время постов\n\nВажно: время указывается в часовом поясе Europe/Moscow. Рекомендуется использовать минуты, кратные 5 (00, 05, 10...), так как автопубликация проверяется каждые 5 минут.');
+            }
+
+            if (data === 'm:pub') {
+              const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).limit(1).all();
+              if (!rows.length) return edit('📭 Очередь пуста.');
+              try {
+                await publishMusic(rows[0].fileId, rows[0].title, rows[0].performer);
+                await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, rows[0].id)).run();
+                await edit('✅ Трек опубликован.');
+              } catch (e) { await edit('❌ Ошибка: ' + (e?.message || 'неизвестно')); }
+              return;
+            }
+
+            if (data === 'm:ppub') {
+              const rows = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).limit(1).all();
+              if (!rows.length) return edit('📭 Очередь постов пуста.');
+              try {
+                await api.copyMessage({ chat_id: TARGET_CHAT_ID, from_chat_id: rows[0].sourceChatId, message_id: rows[0].sourceMessageId, disable_notification: true });
+                await db.update(posts).set({ publishedAt: nowIso() }).where(eq(posts.id, rows[0].id)).run();
+                await edit('✅ Пост опубликован.');
+              } catch (e) { await edit('❌ Ошибка: ' + (e?.message || 'неизвестно')); }
+              return;
+            }
+
+            if (data.startsWith('mod:')) {
+              const [, action, idText] = data.split(':');
+              const sid = Number.parseInt(idText, 10);
+              if (!Number.isInteger(sid)) return;
+              const row = await db.select().from(submissions).where(eq(submissions.id, sid)).get();
+              if (!row) return;
+
+              if (action === 'a') {
+                try {
+                  await publishMusic(row.fileId, row.title, row.performer);
+                  await db.update(submissions).set({ status: 'published', publishedAt: nowIso() }).where(eq(submissions.id, sid)).run();
+                  try { await api.sendMessage({ chat_id: row.userId, text: `🎉 Твоя музыка опубликована: ${row.title || 'без названия'}` }); } catch (_) {}
+                } catch (e) { await edit('❌ Не удалось: ' + (e?.message || 'ошибка')); return; }
+              } else if (action === 'r') {
+                await db.update(submissions).set({ status: 'rejected' }).where(eq(submissions.id, sid)).run();
+                try { await api.sendMessage({ chat_id: row.userId, text: '❌ Трек не прошёл модерацию.' }); } catch (_) {}
+              }
+              try { await api.deleteMessage({ chat_id: msg.chat.id, message_id: msg.message_id }); } catch (_) {}
+              return;
             }
           }
           EOF
