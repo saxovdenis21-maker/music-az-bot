@@ -11,7 +11,6 @@ jobs:
       - name: Unzip bot files
         run: |
           unzip music-az-bot-exact.zip -d ./bot-extracted
-          ls -la ./bot-extracted
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -23,5 +22,5 @@ jobs:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
         run: |
           cd bot-extracted/music-az-bot
-          npx tgcloud@latest push
-          npx tgcloud@latest migrate --yes
+          npx --yes @tgcloud/cli@latest push
+          npx --yes @tgcloud/cli@latest migrate --yes
