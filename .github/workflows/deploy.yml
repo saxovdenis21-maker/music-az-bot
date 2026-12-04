@@ -8,10 +8,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip bot files
+      - name: Unzip and verify structure
         run: |
           unzip music-az-bot-exact.zip -d ./bot-extracted
-          echo "--- Проверка структуры ---"
+          echo "=== ПРОВЕРКА ПАПКИ ПРОЕКТА ==="
           ls -la ./bot-extracted/music-az-bot
 
       - name: Setup Node.js
@@ -22,8 +22,14 @@ jobs:
       - name: Install tgcloud CLI
         run: npm install -g @tgcloud/cli
 
-      - name: Verify tgcloud CLI
-        run: npx tgcloud --version
+      - name: Check Token and Status
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+        run: |
+          cd bot-extracted/music-az-bot
+          if [ -z "$TGCLOUD_TOKEN" ]; then echo "❌ ОШИБКА: Секрет TGCLOUD_TOKEN пуст или не добавлен!"; exit 1; fi
+          echo "✅ Токен передан. Проверяем связь с облаком..."
+          npx tgcloud status
 
       - name: Deploy to Telegram Serverless
         env:
