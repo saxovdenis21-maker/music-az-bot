@@ -11,6 +11,8 @@ jobs:
       - name: Unzip bot files
         run: |
           unzip music-az-bot-exact.zip -d ./bot-extracted
+          echo "--- Проверка структуры ---"
+          ls -la ./bot-extracted/music-az-bot
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -21,12 +23,12 @@ jobs:
         run: npm install -g @tgcloud/cli
 
       - name: Verify tgcloud CLI
-        run: npx @tgcloud/cli --version
+        run: npx tgcloud --version
 
       - name: Deploy to Telegram Serverless
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
         run: |
           cd bot-extracted/music-az-bot
-          npx @tgcloud/cli push
-          npx @tgcloud/cli migrate --yes
+          npx tgcloud push
+          npx tgcloud migrate --yes
