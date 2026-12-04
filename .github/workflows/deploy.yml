@@ -8,25 +8,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: List zip contents
-        run: |
-          ls -lh music-az-bot-exact.zip
-          unzip -l music-az-bot-exact.zip
+      - name: List workspace files
+        run: ls -la
 
-      - name: Unzip bot files
+      - name: Unzip and inspect structure
         run: |
           unzip music-az-bot-exact.zip -d ./bot-extracted
+          echo "--- Содержимое bot-extracted ---"
           ls -la ./bot-extracted
+          echo "--- Поиск package.json и tgcloud ---"
+          find ./bot-extracted -maxdepth 3 -name "package.json" -o -name "tgcloud" -type d
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
+      - name: Install tgcloud CLI
+        run: npm install -g @tgcloud/cli
+
       - name: Deploy to Telegram Serverless
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
         run: |
           cd bot-extracted/music-az-bot
-          npx --yes @tgcloud/cli@latest push
-          npx --yes @tgcloud/cli@latest migrate --yes
+          npx tgcloud push
+          npx tgcloud migrate --yes
