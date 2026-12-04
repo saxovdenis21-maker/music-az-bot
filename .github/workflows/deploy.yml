@@ -14,6 +14,7 @@ jobs:
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
           
+          # 1. КОНФИГ
           cat > tgcloud/lib/config.js << 'EOF'
           export const TARGET_CHAT_ID = '-1001334495504';
           export const ADMIN_IDS = ['8590201024'].map(Number);
@@ -23,12 +24,14 @@ jobs:
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
           EOF
 
-          # Хелперы (с правильными регулярками и удалением состояний)
+          # 2. ХЕЛПЕРЫ (включая генерацию меню)
           cat > tgcloud/lib/helpers.js << 'EOF'
           import { db, api } from 'sdk';
-          import { eq } from 'sdk/db';
-          import { settings } from '../schema.js';
+          import { eq, isNull } from 'sdk/db';
+          import { settings, tracks, posts, submissions } from '../schema.js';
           import { TARGET_CHAT_ID, ADMIN_IDS, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES, FALLBACK_EMOJI } from './config.js';
+
+          export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';
 
           export function isAdmin(uid) { return ADMIN_IDS.includes(Number(uid)); }
           export function nowIso() { return new Date().toISOString(); }
@@ -94,28 +97,10 @@ jobs:
               await api.setMessageReaction({ chat_id: TARGET_CHAT_ID, message_id: messageId, reaction: [{ type: 'emoji', emoji: values[Math.floor(Math.random() * values.length)] }] });
             } catch (_) {}
           }
-          EOF
 
-          # Обработчик сообщений (возвращаем текстовый ввод расписания)
-          cat > tgcloud/handlers/message.js << 'EOF'
-          import { db } from 'sdk';
-          import { eq, asc } from 'sdk/db';
-          import { api } from 'sdk';
-          import { tracks, submissions, posts, settings } from '../schema.js';
-          import { ADMIN_IDS } from '../lib/config.js';
-          import { isAdmin, nowIso, setSetting, getSetting, delSetting, getMusicTimes, getPostTimes, parseTimes, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
-
-          async function ensureDefaults() {
-            for (const [k, v] of [['music_times', DEFAULT_MUSIC_TIMES], ['post_times', DEFAULT_POST_TIMES]]) {
-              const row = await db.select().from(settings).where(eq(settings.key, k)).get();
-              if (!row) await setSetting(k, v);
-            }
-          }
-
-          // Генерация главного меню с подсчетом очередей
           export async function buildMainMenu() {
-            const musicRow = await db.select().from(tracks).where(eq(tracks.playedAt, null)).all();
-            const postsRow = await db.select().from(posts).where(eq(posts.publishedAt, null)).all();
+            const musicRow = await db.select().from(tracks).where(isNull(tracks.playedAt)).all();
+            const postsRow = await db.select().from(posts).where(isNull(posts.publishedAt)).all();
             const pendingRow = await db.select().from(submissions).where(eq(submissions.status, 'pending')).all();
             
             return {
@@ -126,6 +111,23 @@ jobs:
                 [{ text: '▶️ Опубликовать пост сейчас', callback_data: 'm:ppub' }]
               ]
             };
+          }
+          EOF
+
+          # 3. ОБРАБОТЧИК СООБЩЕНИЙ
+          cat > tgcloud/handlers/message.js << 'EOF'
+          import { db } from 'sdk';
+          import { eq, asc } from 'sdk/db';
+          import { api } from 'sdk';
+          import { tracks, submissions, posts, settings } from '../schema.js';
+          import { ADMIN_IDS } from '../lib/config.js';
+          import { isAdmin, nowIso, setSetting, getSetting, delSetting, parseTimes, buildMainMenu, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
+
+          async function ensureDefaults() {
+            for (const [k, v] of [['music_times', DEFAULT_MUSIC_TIMES], ['post_times', DEFAULT_POST_TIMES]]) {
+              const row = await db.select().from(settings).where(eq(settings.key, k)).get();
+              if (!row) await setSetting(k, v);
+            }
           }
 
           function extractAudio(m) {
@@ -166,7 +168,6 @@ jobs:
             }
 
             if (isAdmin(uid)) {
-              // Проверяем, не ждем ли мы ввод расписания
               const state = await getSetting(`state_${uid}`);
               if (state === 'edit_music_times' || state === 'edit_post_times') {
                 const parsed = parseTimes(text);
@@ -216,15 +217,14 @@ jobs:
           }
           EOF
           
-          # Обработчик кнопок (восстанавливаем меню и действия из bot.py)
+          # 4. ОБРАБОТЧИК КНОПОК
           cat > tgcloud/handlers/callback_query.js << 'EOF'
           import { db } from 'sdk';
           import { eq, isNull, asc } from 'sdk/db';
           import { api } from 'sdk';
           import { tracks, posts, submissions } from '../schema.js';
           import { TARGET_CHAT_ID } from '../lib/config.js';
-          import { isAdmin, nowIso, pickCaption, setRandomReaction, setSetting, delSetting, getMusicTimes, getPostTimes, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
-          import { buildMainMenu } from './message.js';
+          import { isAdmin, nowIso, pickCaption, setRandomReaction, setSetting, delSetting, getMusicTimes, getPostTimes, buildMainMenu, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
 
           async function publishMusic(fileId, title, performer) {
             const caption = await pickCaption();
@@ -344,6 +344,72 @@ jobs:
               try { await api.deleteMessage({ chat_id: msg.chat.id, message_id: msg.message_id }); } catch (_) {}
               return;
             }
+          }
+          EOF
+
+          # 5. ПЛАНИРОВЩИК (TICK) - переписан с правильными импортами
+          cat > tgcloud/endpoints/tick.js << 'EOF'
+          import { db, api } from 'sdk';
+          import { eq, isNull, asc } from 'sdk/db';
+          import { tracks, posts } from '../schema.js';
+          import { TARGET_CHAT_ID, TIMEZONE } from '../lib/config.js';
+          import { nowIso, getMusicTimes, getPostTimes, pickCaption, setRandomReaction, getSetting, setSetting } from '../lib/helpers.js';
+
+          function localParts(date, tz) {
+            const p = new Intl.DateTimeFormat('en-CA', {
+              timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+              hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+            }).formatToParts(date);
+            const v = Object.fromEntries(p.map(x => [x.type, x.value]));
+            return { day: `${v.year}-${v.month}-${v.day}`, hm: `${v.hour}:${v.minute}` };
+          }
+
+          export default async function () {
+            const { day, hm } = localParts(new Date(), TIMEZONE);
+            const musicTimes = await getMusicTimes();
+            const postTimes = await getPostTimes();
+            const result = { ok: true, day, hm };
+
+            if (musicTimes.includes(hm)) {
+              const slot = `m:${day}:${hm}`;
+              if ((await getSetting('last_slot_music')) !== slot) {
+                const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).limit(1).all();
+                if (rows.length) {
+                  try {
+                    const caption = await pickCaption();
+                    const m = await api.sendAudio({
+                      chat_id: TARGET_CHAT_ID, audio: rows[0].fileId,
+                      title: rows[0].title || undefined, performer: rows[0].performer || undefined,
+                      caption, disable_notification: true,
+                    });
+                    await setRandomReaction(m.message_id);
+                    await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, rows[0].id)).run();
+                    result.music = 'published';
+                  } catch (e) { result.music = 'error'; result.musicError = e?.message; return result; }
+                } else { result.music = 'empty'; }
+                await setSetting('last_slot_music', slot);
+              }
+            }
+
+            if (postTimes.includes(hm)) {
+              const slot = `p:${day}:${hm}`;
+              if ((await getSetting('last_slot_post')) !== slot) {
+                const rows = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).limit(1).all();
+                if (rows.length) {
+                  try {
+                    await api.copyMessage({
+                      chat_id: TARGET_CHAT_ID, from_chat_id: rows[0].sourceChatId,
+                      message_id: rows[0].sourceMessageId, disable_notification: true,
+                    });
+                    await db.update(posts).set({ publishedAt: nowIso() }).where(eq(posts.id, rows[0].id)).run();
+                    result.post = 'published';
+                  } catch (e) { result.post = 'error'; result.postError = e?.message; return result; }
+                } else { result.post = 'empty'; }
+                await setSetting('last_slot_post', slot);
+              }
+            }
+
+            return result;
           }
           EOF
           
