@@ -1,18 +1,31 @@
-name: Bot Cron
-on:
-  schedule:
-    - cron: '*/5 * * * *'
-  workflow_dispatch:
+name: Deploy Bot
+on: workflow_dispatch
 
 jobs:
-  tick:
+  deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip bot files
-        run: unzip music-az-bot-exact.zip -d ./bot-extracted
+      - name: Unzip and patch files
+        run: |
+          unzip music-az-bot-exact.zip -d ./bot
+          PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
+          cd "$PROJECT_DIR"
+          
+          # ИСПРАВЛЕНИЕ: Добавляем недостающий экспорт
+          echo "export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';" >> tgcloud/lib/helpers.js
+          
+          # ИСПРАВЛЕНИЕ: Ваш ID админа
+          cat > tgcloud/lib/config.js << 'EOF'
+          export const TARGET_CHAT_ID = '-1001334495504';
+          export const ADMIN_IDS = ['8590201024'].map(Number);
+          export const TIMEZONE = 'Europe/Moscow';
+          export const DEFAULT_MUSIC_TIMES = '10:00,15:00,20:00,23:00';
+          export const DEFAULT_POST_TIMES = '12:00,17:00,22:00';
+          export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
+          EOF
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -22,9 +35,11 @@ jobs:
       - name: Install tgcloud CLI
         run: npm install -g @tgcloud/cli
 
-      - name: Trigger tick endpoint
+      - name: Deploy to Telegram Serverless
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
         run: |
-          cd bot-extracted/music-az-bot
-          npx @tgcloud/cli run endpoints/tick --ctx '{}'
+          PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
+          cd "$PROJECT_DIR"
+          npx tgcloud push --force
+          npx tgcloud migrate --yes
