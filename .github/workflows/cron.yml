@@ -1,8 +1,11 @@
-name: Deploy Bot
-on: workflow_dispatch
+name: Bot Cron
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
 
 jobs:
-  deploy:
+  tick:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -35,11 +38,10 @@ jobs:
       - name: Install tgcloud CLI
         run: npm install -g @tgcloud/cli
 
-      - name: Deploy to Telegram Serverless
+      - name: Trigger tick endpoint
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
         run: |
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
-          npx tgcloud push --force
-          npx tgcloud migrate --yes
+          npx tgcloud run endpoints/tick --ctx '{}'
