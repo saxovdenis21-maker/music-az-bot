@@ -12,13 +12,6 @@ jobs:
         run: |
           unzip music-az-bot-exact.zip -d ./bot-extracted
 
-      - name: Create tgcloud.jsonc if missing
-        run: |
-          cd bot-extracted/music-az-bot
-          if [ ! -f tgcloud.jsonc ]; then
-            echo '{"source": "."}' > tgcloud.jsonc
-          fi
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -27,10 +20,13 @@ jobs:
       - name: Install tgcloud CLI
         run: npm install -g @tgcloud/cli
 
+      - name: Verify tgcloud CLI
+        run: npx @tgcloud/cli --version
+
       - name: Deploy to Telegram Serverless
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
         run: |
           cd bot-extracted/music-az-bot
-          npx tgcloud push
-          npx tgcloud migrate --yes
+          npx @tgcloud/cli push
+          npx @tgcloud/cli migrate --yes
