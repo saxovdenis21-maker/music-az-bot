@@ -14,10 +14,9 @@ jobs:
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
           
-          # ИСПРАВЛЕНИЕ: Добавляем недостающий экспорт
+          # Фикс экспорта и конфига
           echo "export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';" >> tgcloud/lib/helpers.js
           
-          # ИСПРАВЛЕНИЕ: Ваш ID админа
           cat > tgcloud/lib/config.js << 'EOF'
           export const TARGET_CHAT_ID = '-1001334495504';
           export const ADMIN_IDS = ['8590201024'].map(Number);
@@ -27,6 +26,121 @@ jobs:
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
           EOF
 
+          # ИСПРАВЛЕНИЕ: Перезаписываем message.js (добавляем меню)
+          cat > tgcloud/handlers/message.js << 'EOF'
+          import { db } from 'sdk';
+          import { eq, asc } from 'sdk/db';
+          import { api } from 'sdk';
+          import { tracks, submissions, posts, settings } from '../schema.js';
+          import { ADMIN_IDS } from '../lib/config.js';
+          import { isAdmin, nowIso, setSetting, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
+
+          async function ensureDefaults() {
+            for (const [k, v] of [['music_times', DEFAULT_MUSIC_TIMES], ['post_times', DEFAULT_POST_TIMES]]) {
+              const row = await db.select().from(settings).where(eq(settings.key, k)).get();
+              if (!row) await setSetting(k, v);
+            }
+          }
+
+          function extractAudio(m) {
+            if (m.audio) return { fileId: m.audio.file_id, title: m.audio.title || 'Без названия', performer: m.audio.performer || '' };
+            if (m.document) {
+              const n = (m.document.file_name || '').toLowerCase();
+              if (/\.(mp3|m4a|wav|flac|ogg|aac|opus)$/.test(n))
+                return { fileId: m.document.file_id, title: m.document.file_name || 'Без названия', performer: '' };
+            }
+            return null;
+          }
+
+          function extractPost(m) {
+            if (m.text) return { kind: 'text', preview: m.text.slice(0, 60) };
+            if (m.photo) return { kind: 'photo', preview: (m.caption || '').slice(0, 60) };
+            if (m.video) return { kind: 'video', preview: (m.caption || '').slice(0, 60) };
+            if (m.animation) return { kind: 'animation', preview: (m.caption || '').slice(0, 60) };
+            if (m.voice) return { kind: 'voice', preview: '' };
+            if (m.video_note) return { kind: 'video_note', preview: '' };
+            if (m.sticker) return { kind: 'sticker', preview: m.sticker.emoji || '' };
+            if (m.document) return { kind: 'document', preview: m.document.file_name || '' };
+            return null;
+          }
+
+          function mainMenu() {
+            return {
+              inline_keyboard: [
+                [{ text: '▶️ Опубликовать трек сейчас', callback_data: 'm:pub' }],
+                [{ text: '▶️ Опубликовать пост сейчас', callback_data: 'm:ppub' }],
+                [{ text: '⏰ Расписание (сброс)', callback_data: 'sch:reset' }, { text: '📅 Посты (сброс)', callback_data: 'psch:reset' }]
+              ]
+            };
+          }
+
+          export default async function (message) {
+            await ensureDefaults();
+            if (!message || !message.from) return;
+            const uid = message.from.id;
+            const text = (message.text || '').trim();
+
+            if (text === '/start' || text === '/menu' || text === '/id') {
+              if (text === '/id') return api.sendMessage({ chat_id: message.chat.id, text: `Ваш ID: ${uid}` });
+              
+              if (isAdmin(uid)) {
+                await api.sendMessage({ 
+                  chat_id: message.chat.id, 
+                  text: '👑 Панель администратора:', 
+                  reply_markup: mainMenu() 
+                });
+              } else {
+                await api.sendMessage({ chat_id: message.chat.id, text: '🎵 Пришлите аудио — после одобрения оно уйдёт в канал.' });
+              }
+              return;
+            }
+
+            if (text.startsWith('/')) return;
+
+            const audio = extractAudio(message);
+            if (audio) {
+              if (isAdmin(uid)) {
+                await db.insert(tracks).values({ ...audio, addedAt: nowIso() }).run();
+                await api.sendMessage({ chat_id: message.chat.id, text: `✅ В очередь: ${audio.title}` });
+              } else {
+                await db.insert(submissions).values({
+                  ...audio, userId: uid,
+                  firstName: message.from.first_name || '', username: message.from.username || '',
+                  submittedAt: nowIso(), status: 'pending',
+                }).run();
+                const rows = await db.select().from(submissions).orderBy(asc(submissions.id)).all();
+                const row = rows[rows.length - 1];
+                await api.sendMessage({ chat_id: message.chat.id, text: '✅ Отправлено на модерацию.' });
+                for (const aid of ADMIN_IDS) {
+                  try {
+                    await api.sendAudio({
+                      chat_id: aid, audio: audio.fileId, title: audio.title,
+                      performer: audio.performer || undefined,
+                      caption: `📥 Заявка #${row.id}\nОт: ${message.from.first_name || ''}`,
+                      reply_markup: { inline_keyboard: [[
+                        { text: '✅ Одобрить', callback_data: `mod:a:${row.id}` },
+                        { text: '❌ Отклонить', callback_data: `mod:r:${row.id}` },
+                      ]] },
+                    });
+                  } catch (_) {}
+                }
+              }
+              return;
+            }
+
+            if (isAdmin(uid)) {
+              const post = extractPost(message);
+              if (post) {
+                await db.insert(posts).values({
+                  sourceChatId: message.chat.id, sourceMessageId: message.message_id,
+                  kind: post.kind, preview: post.preview, addedAt: nowIso(),
+                }).run();
+                await api.sendMessage({ chat_id: message.chat.id, text: '✅ Пост добавлен в очередь.' });
+              }
+            }
+          }
+          EOF
+          
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
