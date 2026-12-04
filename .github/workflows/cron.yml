@@ -1,0 +1,24 @@
+name: Bot Cron
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip bot files
+        run: unzip music-az-bot-exact.zip -d ./bot-extracted
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install tgcloud CLI
+        run: npm install -g @tgcloud/cli
+      - name: Trigger tick endpoint
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+        run: |
+          cd bot-extracted/music-az-bot
+          npx tgcloud run endpoints/tick --ctx '{}'
