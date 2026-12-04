@@ -8,9 +8,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: List zip contents
+        run: |
+          ls -lh music-az-bot-exact.zip
+          unzip -l music-az-bot-exact.zip
+
       - name: Unzip bot files
         run: |
           unzip music-az-bot-exact.zip -d ./bot-extracted
+          ls -la ./bot-extracted
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
