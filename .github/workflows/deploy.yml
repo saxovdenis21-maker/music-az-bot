@@ -14,11 +14,21 @@ jobs:
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
           
-          # ИСПРАВЛЕНИЕ: Добавляем недостающий экспорт переменных в helpers.js
+          # ИСПРАВЛЕНИЕ 1: Добавляем недостающий экспорт переменных в helpers.js
           echo "export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';" >> tgcloud/lib/helpers.js
           
-          echo "=== ПРОВЕРКА, ЧТО ИСПРАВЛЕНИЕ ПРИМЕНИЛОСЬ ==="
-          tail -n 2 tgcloud/lib/helpers.js
+          # ИСПРАВЛЕНИЕ 2: Перезаписываем config.js без process.env
+          cat > tgcloud/lib/config.js << 'EOF'
+          export const TARGET_CHAT_ID = '-1001334495504';
+          export const ADMIN_IDS = ['8590201024'].map(Number);
+          export const TIMEZONE = 'Europe/Moscow';
+          export const DEFAULT_MUSIC_TIMES = '10:00,15:00,20:00,23:00';
+          export const DEFAULT_POST_TIMES = '12:00,17:00,22:00';
+          export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
+          EOF
+          
+          echo "=== ПРОВЕРКА КОНФИГА ==="
+          cat tgcloud/lib/config.js
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
