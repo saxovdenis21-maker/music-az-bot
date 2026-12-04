@@ -8,11 +8,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip and verify structure
+      - name: Unzip and inspect files
         run: |
-          unzip music-az-bot-exact.zip -d ./bot-extracted
-          echo "=== ПРОВЕРКА ПАПКИ ПРОЕКТА ==="
-          ls -la ./bot-extracted/music-az-bot
+          unzip music-az-bot-exact.zip -d ./bot
+          echo "=== ЧТО ЛЕЖИТ В АРХИВЕ ==="
+          find ./bot -maxdepth 3
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -22,19 +22,26 @@ jobs:
       - name: Install tgcloud CLI
         run: npm install -g @tgcloud/cli
 
-      - name: Check Token and Status
-        env:
-          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
-        run: |
-          cd bot-extracted/music-az-bot
-          if [ -z "$TGCLOUD_TOKEN" ]; then echo "❌ ОШИБКА: Секрет TGCLOUD_TOKEN пуст или не добавлен!"; exit 1; fi
-          echo "✅ Токен передан. Проверяем связь с облаком..."
-          npx tgcloud status
-
       - name: Deploy to Telegram Serverless
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
         run: |
-          cd bot-extracted/music-az-bot
+          # Автоматически ищем папку, в которой лежит package.json
+          PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
+          
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "❌ КРИТИЧЕСКАЯ ОШИБКА: В архиве нет файла package.json! Похоже, архив пустой или собран неправильно."
+            exit 1
+          fi
+          
+          echo "✅ Проект найден в папке: $PROJECT_DIR"
+          cd "$PROJECT_DIR"
+          
+          if [ -z "$TGCLOUD_TOKEN" ]; then
+            echo "❌ ОШИБКА: Секрет TGCLOUD_TOKEN не задан в настройках GitHub!"
+            exit 1
+          fi
+          
+          echo "Запускаем деплой в Telegram..."
           npx tgcloud push
           npx tgcloud migrate --yes
