@@ -26,7 +26,6 @@ jobs:
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
           EOF
 
-          # ПОЛНОСТЬЮ ПЕРЕЗАПИСЫВАЕМ ХЕЛПЕРЫ (с правильным чтением времени)
           cat > tgcloud/lib/helpers.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull } from 'sdk/db';
@@ -132,21 +131,25 @@ jobs:
             
             const latestMusic = getLatestPassedSlot(musicTimes, hm);
             const lastSlotSetting = await getSetting('last_slot_music');
-            const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).limit(1).all();
             
-            debugMsg += `Треков в очереди: ${rows.length}\n`;
+            // ИСПРАВЛЕНИЕ: Запрашиваем ВСЕ треки, чтобы посчитать их точное количество
+            const allTracks = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).all();
+            
+            debugMsg += `Треков в очереди: ${allTracks.length}\n`;
             
             if (latestMusic) {
               const slotId = `m:${day}:${latestMusic}`;
               debugMsg += `Ближайший слот: ${slotId}\n`;
               
               if (lastSlotSetting !== slotId) {
-                if (rows.length) {
+                if (allTracks.length) {
                   try {
+                    // Берем только первый трек для публикации
+                    const trackToPublish = allTracks[0]; 
                     const caption = await pickCaption();
-                    const m = await api.sendAudio({ chat_id: TARGET_CHAT_ID, audio: rows[0].fileId, title: rows[0].title || undefined, performer: rows[0].performer || undefined, caption, disable_notification: true });
+                    const m = await api.sendAudio({ chat_id: TARGET_CHAT_ID, audio: trackToPublish.fileId, title: trackToPublish.title || undefined, performer: trackToPublish.performer || undefined, caption, disable_notification: true });
                     await setRandomReaction(m.message_id);
-                    await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, rows[0].id)).run();
+                    await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, trackToPublish.id)).run();
                     await setSetting('last_slot_music', slotId);
                     debugMsg += `\n✅ <b>УСПЕХ: Трек опубликован!</b>`;
                   } catch (e) { 
