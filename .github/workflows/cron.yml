@@ -100,6 +100,7 @@ jobs:
           }
           EOF
 
+          # НОВЫЙ ПЛАНИРОВЩИК (БЕЗ СПАМА, С УМНЫМИ УВЕДОМЛЕНИЯМИ)
           cat > tgcloud/endpoints/tick.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull, asc } from 'sdk/db';
@@ -126,46 +127,70 @@ jobs:
             const { day, hm } = localParts(new Date(), TIMEZONE);
             const musicTimes = await getMusicTimes();
             const postTimes = await getPostTimes();
-            
-            let debugMsg = `🔍 <b>Отчет автопостинга</b>\nВремя (МСК): ${hm}\nРасписание: ${musicTimes.join(', ')}\n`;
-            
+
+            // --- ЛОГИКА ДЛЯ МУЗЫКИ ---
             const latestMusic = getLatestPassedSlot(musicTimes, hm);
             const lastSlotSetting = await getSetting('last_slot_music');
-            
-            // ИСПРАВЛЕНИЕ: Запрашиваем ВСЕ треки, чтобы посчитать их точное количество
             const allTracks = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).all();
-            
-            debugMsg += `Треков в очереди: ${allTracks.length}\n`;
             
             if (latestMusic) {
               const slotId = `m:${day}:${latestMusic}`;
-              debugMsg += `Ближайший слот: ${slotId}\n`;
-              
               if (lastSlotSetting !== slotId) {
-                if (allTracks.length) {
+                if (allTracks.length > 0) {
                   try {
-                    // Берем только первый трек для публикации
                     const trackToPublish = allTracks[0]; 
                     const caption = await pickCaption();
                     const m = await api.sendAudio({ chat_id: TARGET_CHAT_ID, audio: trackToPublish.fileId, title: trackToPublish.title || undefined, performer: trackToPublish.performer || undefined, caption, disable_notification: true });
                     await setRandomReaction(m.message_id);
                     await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, trackToPublish.id)).run();
                     await setSetting('last_slot_music', slotId);
-                    debugMsg += `\n✅ <b>УСПЕХ: Трек опубликован!</b>`;
+                    
+                    // Проверяем, сколько треков осталось ПОСЛЕ публикации
+                    const remaining = allTracks.length - 1;
+                    if (remaining === 2) {
+                      try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: `⚠️ Внимание! В очереди осталось всего 2 трека. Скоро музыка закончится, добавьте новые!` }); } catch (_) {}
+                    } else if (remaining === 0) {
+                      try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: `🚨 Очередь музыки пуста! Добавьте треки, иначе публикации остановятся.` }); } catch (_) {}
+                    }
                   } catch (e) { 
-                    debugMsg += `\n❌ <b>ОШИБКА ОТПРАВКИ:</b> ${e.message}`;
+                    // Сообщаем ТОЛЬКО об ошибках
+                    try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: `❌ Ошибка автопостинга музыки: ${e.message}` }); } catch (_) {}
                   }
                 } else {
-                  debugMsg += `\n⚠️ Очередь пуста.`;
+                  await setSetting('last_slot_music', slotId);
+                  try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: `⚠️ Время публикации наступило (${latestMusic}), но очередь музыки пуста!` }); } catch (_) {}
                 }
-              } else {
-                debugMsg += `\n⏭ Слот ${latestMusic} уже был опубликован сегодня.`;
               }
-            } else {
-              debugMsg += `\n⏳ Время публикации еще не наступило.`;
             }
 
-            try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: debugMsg, parse_mode: 'HTML' }); } catch (_) {}
+            // --- ЛОГИКА ДЛЯ ПОСТОВ ---
+            const latestPost = getLatestPassedSlot(postTimes, hm);
+            const lastSlotPost = await getSetting('last_slot_post');
+            const allPosts = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).all();
+
+            if (latestPost) {
+              const slotId = `p:${day}:${latestPost}`;
+              if (lastSlotPost !== slotId) {
+                if (allPosts.length > 0) {
+                  try {
+                    await api.copyMessage({ chat_id: TARGET_CHAT_ID, from_chat_id: allPosts[0].sourceChatId, message_id: allPosts[0].sourceMessageId, disable_notification: true });
+                    await db.update(posts).set({ publishedAt: nowIso() }).where(eq(posts.id, allPosts[0].id)).run();
+                    await setSetting('last_slot_post', slotId);
+                    
+                    const remainingPosts = allPosts.length - 1;
+                    if (remainingPosts === 1) {
+                        try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: `⚠️ Внимание! Остался всего 1 пост в очереди.` }); } catch (_) {}
+                    }
+                  } catch (e) { 
+                    try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: `❌ Ошибка автопостинга поста: ${e.message}` }); } catch (_) {}
+                  }
+                } else {
+                  await setSetting('last_slot_post', slotId);
+                  try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: `⚠️ Время публикации поста наступило (${latestPost}), но очередь постов пуста!` }); } catch (_) {}
+                }
+              }
+            }
+
             return { ok: true };
           }
           EOF
