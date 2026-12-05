@@ -24,7 +24,7 @@ jobs:
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
           EOF
 
-          # 2. ХЕЛПЕРЫ (включая генерацию меню)
+          # 2. ХЕЛПЕРЫ
           cat > tgcloud/lib/helpers.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull } from 'sdk/db';
@@ -217,7 +217,7 @@ jobs:
           }
           EOF
           
-          # 4. ОБРАБОТЧИК КНОПОК
+          # 4. ОБРАБОТЧИК КНОПОК (С УДАЛЕНИЕМ ИЗ ОЧЕРЕДИ)
           cat > tgcloud/handlers/callback_query.js << 'EOF'
           import { db } from 'sdk';
           import { eq, isNull, asc } from 'sdk/db';
@@ -255,19 +255,45 @@ jobs:
               return edit('👑 Панель управления:', await buildMainMenu());
             }
 
+            // ОЧЕРЕДЬ МУЗЫКИ С КНОПКАМИ УДАЛЕНИЯ
             if (data === 'm:q') {
               const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).all();
               if (!rows.length) return edit('🎵 Очередь пуста.', backKb);
-              const lines = rows.slice(0, 25).map(r => `• ${r.title || '—'}${r.performer ? ' — ' + r.performer : ''}`);
-              return edit('🎵 В очереди:\n\n' + lines.join('\n'), backKb);
+              const kb = rows.slice(0, 20).map(r => [{ text: `❌ ${r.title || '—'}`, callback_data: `del_m:${r.id}` }]);
+              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
+              return edit(`🎵 В очереди (нажмите, чтобы удалить):`, { inline_keyboard: kb });
             }
 
+            // ОЧЕРЕДЬ ПОСТОВ С КНОПКАМИ УДАЛЕНИЯ
             if (data === 'm:pq') {
               const rows = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).all();
               if (!rows.length) return edit('📝 Очередь постов пуста.', backKb);
               const icons = { text: '📝', photo: '🖼', video: '🎬', animation: '🎞', voice: '🎤', video_note: '⭕', sticker: '🌟', document: '📎' };
-              const lines = rows.slice(0, 25).map(r => `${icons[r.kind] || '📎'} ${r.preview || r.kind}`);
-              return edit('📝 Посты в очереди:\n\n' + lines.join('\n'), backKb);
+              const kb = rows.slice(0, 20).map(r => [{ text: `❌ ${icons[r.kind] || '📎'} ${r.preview || r.kind}`, callback_data: `del_p:${r.id}` }]);
+              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
+              return edit(`📝 Посты в очереди (нажмите, чтобы удалить):`, { inline_keyboard: kb });
+            }
+
+            if (data.startsWith('del_m:')) {
+              const id = Number.parseInt(data.split(':')[1], 10);
+              await db.delete(tracks).where(eq(tracks.id, id)).run();
+              // Перерисовываем очередь
+              const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).all();
+              if (!rows.length) return edit('✅ Удалено. 🎵 Очередь пуста.', backKb);
+              const kb = rows.slice(0, 20).map(r => [{ text: `❌ ${r.title || '—'}`, callback_data: `del_m:${r.id}` }]);
+              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
+              return edit(`✅ Удалено.\n🎵 В очереди (нажмите, чтобы удалить):`, { inline_keyboard: kb });
+            }
+
+            if (data.startsWith('del_p:')) {
+              const id = Number.parseInt(data.split(':')[1], 10);
+              await db.delete(posts).where(eq(posts.id, id)).run();
+              const rows = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).all();
+              if (!rows.length) return edit('✅ Удалено. 📝 Очередь постов пуста.', backKb);
+              const icons = { text: '📝', photo: '🖼', video: '🎬', animation: '🎞', voice: '🎤', video_note: '⭕', sticker: '🌟', document: '📎' };
+              const kb = rows.slice(0, 20).map(r => [{ text: `❌ ${icons[r.kind] || '📎'} ${r.preview || r.kind}`, callback_data: `del_p:${r.id}` }]);
+              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
+              return edit(`✅ Удалено.\n📝 Посты в очереди (нажмите, чтобы удалить):`, { inline_keyboard: kb });
             }
 
             if (data === 'm:p') {
@@ -347,7 +373,7 @@ jobs:
           }
           EOF
 
-          # 5. ПЛАНИРОВЩИК (TICK) - переписан с правильными импортами
+          # 5. ПЛАНИРОВЩИК (С ДОГОНОМ ЗАДЕРЖЕК GITHUB ACTIONS)
           cat > tgcloud/endpoints/tick.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull, asc } from 'sdk/db';
@@ -356,12 +382,19 @@ jobs:
           import { nowIso, getMusicTimes, getPostTimes, pickCaption, setRandomReaction, getSetting, setSetting } from '../lib/helpers.js';
 
           function localParts(date, tz) {
-            const p = new Intl.DateTimeFormat('en-CA', {
-              timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-              hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-            }).formatToParts(date);
+            const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
             const v = Object.fromEntries(p.map(x => [x.type, x.value]));
             return { day: `${v.year}-${v.month}-${v.day}`, hm: `${v.hour}:${v.minute}` };
+          }
+
+          // Ищем самый поздний слот, время которого уже наступило
+          function getLatestPassedSlot(timesList, currentHm) {
+            const currentMins = parseInt(currentHm.split(':')[0]) * 60 + parseInt(currentHm.split(':')[1]);
+            const pastSlots = timesList.map(t => {
+              const [h, m] = t.split(':').map(Number);
+              return { str: t, mins: h * 60 + m };
+            }).filter(t => t.mins <= currentMins).sort((a, b) => b.mins - a.mins);
+            return pastSlots.length > 0 ? pastSlots[0].str : null;
           }
 
           export default async function () {
@@ -370,42 +403,37 @@ jobs:
             const postTimes = await getPostTimes();
             const result = { ok: true, day, hm };
 
-            if (musicTimes.includes(hm)) {
-              const slot = `m:${day}:${hm}`;
-              if ((await getSetting('last_slot_music')) !== slot) {
+            const latestMusic = getLatestPassedSlot(musicTimes, hm);
+            if (latestMusic) {
+              const slotId = `m:${day}:${latestMusic}`;
+              if ((await getSetting('last_slot_music')) !== slotId) {
                 const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).limit(1).all();
                 if (rows.length) {
                   try {
                     const caption = await pickCaption();
-                    const m = await api.sendAudio({
-                      chat_id: TARGET_CHAT_ID, audio: rows[0].fileId,
-                      title: rows[0].title || undefined, performer: rows[0].performer || undefined,
-                      caption, disable_notification: true,
-                    });
+                    const m = await api.sendAudio({ chat_id: TARGET_CHAT_ID, audio: rows[0].fileId, title: rows[0].title || undefined, performer: rows[0].performer || undefined, caption, disable_notification: true });
                     await setRandomReaction(m.message_id);
                     await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, rows[0].id)).run();
                     result.music = 'published';
+                    await setSetting('last_slot_music', slotId);
                   } catch (e) { result.music = 'error'; result.musicError = e?.message; return result; }
                 } else { result.music = 'empty'; }
-                await setSetting('last_slot_music', slot);
               }
             }
 
-            if (postTimes.includes(hm)) {
-              const slot = `p:${day}:${hm}`;
-              if ((await getSetting('last_slot_post')) !== slot) {
+            const latestPost = getLatestPassedSlot(postTimes, hm);
+            if (latestPost) {
+              const slotId = `p:${day}:${latestPost}`;
+              if ((await getSetting('last_slot_post')) !== slotId) {
                 const rows = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).limit(1).all();
                 if (rows.length) {
                   try {
-                    await api.copyMessage({
-                      chat_id: TARGET_CHAT_ID, from_chat_id: rows[0].sourceChatId,
-                      message_id: rows[0].sourceMessageId, disable_notification: true,
-                    });
+                    await api.copyMessage({ chat_id: TARGET_CHAT_ID, from_chat_id: rows[0].sourceChatId, message_id: rows[0].sourceMessageId, disable_notification: true });
                     await db.update(posts).set({ publishedAt: nowIso() }).where(eq(posts.id, rows[0].id)).run();
                     result.post = 'published';
+                    await setSetting('last_slot_post', slotId);
                   } catch (e) { result.post = 'error'; result.postError = e?.message; return result; }
                 } else { result.post = 'empty'; }
-                await setSetting('last_slot_post', slot);
               }
             }
 
