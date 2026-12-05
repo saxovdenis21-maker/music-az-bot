@@ -17,8 +17,6 @@ jobs:
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
           
-          # Фикс конфига
-          echo "export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';" >> tgcloud/lib/helpers.js
           cat > tgcloud/lib/config.js << 'EOF'
           export const TARGET_CHAT_ID = '@denis8118';
           export const ADMIN_IDS = ['8590201024'].map(Number);
@@ -28,7 +26,81 @@ jobs:
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
           EOF
 
-          # ПЛАНИРОВЩИК С ОТЧЕТОМ ДИАГНОСТИКИ
+          # ПОЛНОСТЬЮ ПЕРЕЗАПИСЫВАЕМ ХЕЛПЕРЫ (с правильным чтением времени)
+          cat > tgcloud/lib/helpers.js << 'EOF'
+          import { db, api } from 'sdk';
+          import { eq, isNull } from 'sdk/db';
+          import { settings, tracks, posts, submissions } from '../schema.js';
+          import { TARGET_CHAT_ID, ADMIN_IDS, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES, FALLBACK_EMOJI } from './config.js';
+
+          export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';
+
+          export function isAdmin(uid) { return ADMIN_IDS.includes(Number(uid)); }
+          export function nowIso() { return new Date().toISOString(); }
+
+          export async function getSetting(key, def = null) {
+            const row = await db.select().from(settings).where(eq(settings.key, key)).get();
+            return row?.value ?? def;
+          }
+
+          export async function setSetting(key, value) {
+            await db.insert(settings).values({ key, value: String(value) })
+              .onConflictDoUpdate({ target: settings.key, set: { value: String(value) } }).run();
+          }
+          
+          export async function delSetting(key) {
+            await db.delete(settings).where(eq(settings.key, key)).run();
+          }
+
+          export function parseTimes(raw) {
+            const out = [];
+            for (const value of String(raw || '').split(/[\s,;]+/)) {
+              const match = /^(\d{1,2}):(\d{2})$/.exec(value);
+              if (!match) continue;
+              const hours = Number(match[1]);
+              const minutes = Number(match[2]);
+              if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
+                out.push(`${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`);
+              }
+            }
+            return [...new Set(out)].sort();
+          }
+
+          export async function getMusicTimes() {
+            const times = parseTimes(await getSetting('music_times', DEFAULT_MUSIC_TIMES));
+            return times.length ? times : parseTimes(DEFAULT_MUSIC_TIMES);
+          }
+
+          export async function getPostTimes() {
+            const times = parseTimes(await getSetting('post_times', DEFAULT_POST_TIMES));
+            return times.length ? times : parseTimes(DEFAULT_POST_TIMES);
+          }
+
+          let emojiCache = { at: 0, values: [] };
+          export async function getChannelEmojis() {
+            if (Date.now() - emojiCache.at < 3600000 && emojiCache.values.length) return emojiCache.values;
+            let values = [];
+            try {
+              const chat = await api.getChat({ chat_id: TARGET_CHAT_ID });
+              for (const reaction of chat.available_reactions || []) { if (reaction.emoji) values.push(reaction.emoji); }
+            } catch (_) {}
+            if (!values.length) values = [...FALLBACK_EMOJI];
+            emojiCache = { at: Date.now(), values };
+            return values;
+          }
+          export async function pickCaption() {
+            const values = await getChannelEmojis();
+            return values[Math.floor(Math.random() * values.length)] || '🎧';
+          }
+          export async function setRandomReaction(messageId) {
+            const values = await getChannelEmojis();
+            if (!values.length) return;
+            try {
+              await api.setMessageReaction({ chat_id: TARGET_CHAT_ID, message_id: messageId, reaction: [{ type: 'emoji', emoji: values[Math.floor(Math.random() * values.length)] }] });
+            } catch (_) {}
+          }
+          EOF
+
           cat > tgcloud/endpoints/tick.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull, asc } from 'sdk/db';
@@ -78,21 +150,19 @@ jobs:
                     await setSetting('last_slot_music', slotId);
                     debugMsg += `\n✅ <b>УСПЕХ: Трек опубликован!</b>`;
                   } catch (e) { 
-                    debugMsg += `\n❌ <b>ОШИБКА ОТПРАВКИ:</b> ${e.message}\n(Проверьте, что бот админ в канале и канал @denis8118 существует)`;
+                    debugMsg += `\n❌ <b>ОШИБКА ОТПРАВКИ:</b> ${e.message}`;
                   }
                 } else {
-                  debugMsg += `\n⚠️ Очередь пуста, публиковать нечего.`;
+                  debugMsg += `\n⚠️ Очередь пуста.`;
                 }
               } else {
-                debugMsg += `\n⏭ Слот ${latestMusic} уже был опубликован сегодня. Ждем следующий.`;
+                debugMsg += `\n⏭ Слот ${latestMusic} уже был опубликован сегодня.`;
               }
             } else {
-              debugMsg += `\n⏳ Время публикации еще не наступило (ждем ${musicTimes.join(', ')}).`;
+              debugMsg += `\n⏳ Время публикации еще не наступило.`;
             }
 
-            // Отправляем отчет вам в личку
             try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: debugMsg, parse_mode: 'HTML' }); } catch (_) {}
-            
             return { ok: true };
           }
           EOF
