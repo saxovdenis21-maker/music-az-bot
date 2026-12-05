@@ -17,17 +17,84 @@ jobs:
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
           
-          # ИСПРАВЛЕНИЕ: Добавляем недостающий экспорт
+          # Фикс конфига
           echo "export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';" >> tgcloud/lib/helpers.js
-          
-          # ИСПРАВЛЕНИЕ: Ваш ID админа
           cat > tgcloud/lib/config.js << 'EOF'
-          export const TARGET_CHAT_ID = '-1001334495504';
+          export const TARGET_CHAT_ID = '@denis8118';
           export const ADMIN_IDS = ['8590201024'].map(Number);
           export const TIMEZONE = 'Europe/Moscow';
           export const DEFAULT_MUSIC_TIMES = '10:00,15:00,20:00,23:00';
           export const DEFAULT_POST_TIMES = '12:00,17:00,22:00';
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
+          EOF
+
+          # ПЛАНИРОВЩИК С ОТЧЕТОМ ДИАГНОСТИКИ
+          cat > tgcloud/endpoints/tick.js << 'EOF'
+          import { db, api } from 'sdk';
+          import { eq, isNull, asc } from 'sdk/db';
+          import { tracks, posts } from '../schema.js';
+          import { TARGET_CHAT_ID, TIMEZONE, ADMIN_IDS } from '../lib/config.js';
+          import { nowIso, getMusicTimes, getPostTimes, pickCaption, setRandomReaction, getSetting, setSetting } from '../lib/helpers.js';
+
+          function localParts(date, tz) {
+            const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+            const v = Object.fromEntries(p.map(x => [x.type, x.value]));
+            return { day: `${v.year}-${v.month}-${v.day}`, hm: `${v.hour}:${v.minute}` };
+          }
+
+          function getLatestPassedSlot(timesList, currentHm) {
+            const currentMins = parseInt(currentHm.split(':')[0]) * 60 + parseInt(currentHm.split(':')[1]);
+            const pastSlots = timesList.map(t => {
+              const [h, m] = t.split(':').map(Number);
+              return { str: t, mins: h * 60 + m };
+            }).filter(t => t.mins <= currentMins).sort((a, b) => b.mins - a.mins);
+            return pastSlots.length > 0 ? pastSlots[0].str : null;
+          }
+
+          export default async function () {
+            const { day, hm } = localParts(new Date(), TIMEZONE);
+            const musicTimes = await getMusicTimes();
+            const postTimes = await getPostTimes();
+            
+            let debugMsg = `🔍 <b>Отчет автопостинга</b>\nВремя (МСК): ${hm}\nРасписание: ${musicTimes.join(', ')}\n`;
+            
+            const latestMusic = getLatestPassedSlot(musicTimes, hm);
+            const lastSlotSetting = await getSetting('last_slot_music');
+            const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).limit(1).all();
+            
+            debugMsg += `Треков в очереди: ${rows.length}\n`;
+            
+            if (latestMusic) {
+              const slotId = `m:${day}:${latestMusic}`;
+              debugMsg += `Ближайший слот: ${slotId}\n`;
+              
+              if (lastSlotSetting !== slotId) {
+                if (rows.length) {
+                  try {
+                    const caption = await pickCaption();
+                    const m = await api.sendAudio({ chat_id: TARGET_CHAT_ID, audio: rows[0].fileId, title: rows[0].title || undefined, performer: rows[0].performer || undefined, caption, disable_notification: true });
+                    await setRandomReaction(m.message_id);
+                    await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, rows[0].id)).run();
+                    await setSetting('last_slot_music', slotId);
+                    debugMsg += `\n✅ <b>УСПЕХ: Трек опубликован!</b>`;
+                  } catch (e) { 
+                    debugMsg += `\n❌ <b>ОШИБКА ОТПРАВКИ:</b> ${e.message}\n(Проверьте, что бот админ в канале и канал @denis8118 существует)`;
+                  }
+                } else {
+                  debugMsg += `\n⚠️ Очередь пуста, публиковать нечего.`;
+                }
+              } else {
+                debugMsg += `\n⏭ Слот ${latestMusic} уже был опубликован сегодня. Ждем следующий.`;
+              }
+            } else {
+              debugMsg += `\n⏳ Время публикации еще не наступило (ждем ${musicTimes.join(', ')}).`;
+            }
+
+            // Отправляем отчет вам в личку
+            try { await api.sendMessage({ chat_id: ADMIN_IDS[0], text: debugMsg, parse_mode: 'HTML' }); } catch (_) {}
+            
+            return { ok: true };
+          }
           EOF
 
       - name: Setup Node.js
