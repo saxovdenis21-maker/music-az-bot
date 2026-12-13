@@ -14,9 +14,8 @@ jobs:
           PROJECT_DIR=$(find ./bot -name package.json -exec dirname {} \; | head -n 1)
           cd "$PROJECT_DIR"
           
-          # 1. КОНФИГ
           cat > tgcloud/lib/config.js << 'EOF'
-          export const TARGET_CHAT_ID = '-1001334495504';
+          export const TARGET_CHAT_ID = '@denis8118';
           export const ADMIN_IDS = ['8590201024'].map(Number);
           export const TIMEZONE = 'Europe/Moscow';
           export const DEFAULT_MUSIC_TIMES = '10:00,15:00,20:00,23:00';
@@ -24,11 +23,58 @@ jobs:
           export const FALLBACK_EMOJI = ['🎧','🎶','🌙','✨','🖤','🤍','🔥','🥀','🎵','💫','❤️','👍'];
           EOF
 
-          # 2. ХЕЛПЕРЫ
+          cat > tgcloud/schema.js << 'EOF'
+          import { table, integer, text } from 'sdk/db';
+
+          export const settings = table('settings', {
+            key: text('key').primaryKey(),
+            value: text('value').notNull(),
+          });
+
+          export const tracks = table('tracks', {
+            id: integer('id').primaryKey({ autoIncrement: true }),
+            fileId: text('file_id').notNull(),
+            title: text('title'),
+            performer: text('performer'),
+            addedAt: text('added_at').notNull(),
+            playedAt: text('played_at'),
+          });
+
+          export const submissions = table('submissions', {
+            id: integer('id').primaryKey({ autoIncrement: true }),
+            fileId: text('file_id').notNull(),
+            title: text('title'),
+            performer: text('performer'),
+            userId: integer('user_id').notNull(),
+            firstName: text('first_name'),
+            username: text('username'),
+            submittedAt: text('submitted_at').notNull(),
+            status: text('status').default('pending'),
+            publishedAt: text('published_at'),
+          });
+
+          export const posts = table('posts', {
+            id: integer('id').primaryKey({ autoIncrement: true }),
+            sourceChatId: integer('source_chat_id').notNull(),
+            sourceMessageId: integer('source_message_id').notNull(),
+            kind: text('kind').notNull(),
+            preview: text('preview'),
+            addedAt: text('added_at').notNull(),
+            publishedAt: text('published_at'),
+          });
+
+          export const sources = table('sources', {
+            id: integer('id').primaryKey({ autoIncrement: true }),
+            channelId: text('channel_id').notNull(),
+            title: text('title'),
+            addedAt: text('added_at').notNull(),
+          });
+          EOF
+
           cat > tgcloud/lib/helpers.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull } from 'sdk/db';
-          import { settings, tracks, posts, submissions } from '../schema.js';
+          import { settings, tracks, posts, submissions, sources } from '../schema.js';
           import { TARGET_CHAT_ID, ADMIN_IDS, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES, FALLBACK_EMOJI } from './config.js';
 
           export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';
@@ -102,11 +148,13 @@ jobs:
             const musicRow = await db.select().from(tracks).where(isNull(tracks.playedAt)).all();
             const postsRow = await db.select().from(posts).where(isNull(posts.publishedAt)).all();
             const pendingRow = await db.select().from(submissions).where(eq(submissions.status, 'pending')).all();
+            const sourcesRow = await db.select().from(sources).all();
             
             return {
               inline_keyboard: [
                 [{ text: `🎵 Музыка: ${musicRow.length}`, callback_data: 'm:q' }, { text: `📝 Посты: ${postsRow.length}`, callback_data: 'm:pq' }],
                 [{ text: `📥 Модерация: ${pendingRow.length}`, callback_data: 'm:p' }, { text: '▶️ Опубликовать трек', callback_data: 'm:pub' }],
+                [{ text: `📡 Источники (${sourcesRow.length})`, callback_data: 'm:sources' }],
                 [{ text: '⏰ Расписание музыки', callback_data: 'm:sch' }, { text: '📅 Расписание постов', callback_data: 'm:psch' }],
                 [{ text: '▶️ Опубликовать пост сейчас', callback_data: 'm:ppub' }]
               ]
@@ -114,12 +162,40 @@ jobs:
           }
           EOF
 
-          # 3. ОБРАБОТЧИК СООБЩЕНИЙ
+          # ОБРАБОТЧИК КАНАЛОВ (Скрывает источник и текст)
+          cat > tgcloud/handlers/channel_post.js << 'EOF'
+          import { db, api } from 'sdk';
+          import { eq } from 'sdk/db';
+          import { sources } from '../schema.js';
+          import { TARGET_CHAT_ID } from '../lib/config.js';
+          import { pickCaption, setRandomReaction, nowIso } from '../lib/helpers.js';
+
+          export default async function (message) {
+            const source = await db.select().from(sources).where(eq(sources.channelId, String(message.chat.id))).get();
+            if (!source) return;
+            if (message.audio) {
+              try {
+                const caption = await pickCaption();
+                const sent = await api.sendAudio({
+                  chat_id: TARGET_CHAT_ID,
+                  audio: message.audio.file_id,
+                  title: message.audio.title || undefined,
+                  performer: message.audio.performer || undefined,
+                  caption: caption,
+                  disable_notification: true,
+                });
+                await setRandomReaction(sent.message_id);
+              } catch (e) {}
+            }
+          }
+          EOF
+
+          # ОБРАБОТЧИК СООБЩЕНИЙ
           cat > tgcloud/handlers/message.js << 'EOF'
           import { db } from 'sdk';
           import { eq, asc } from 'sdk/db';
           import { api } from 'sdk';
-          import { tracks, submissions, posts, settings } from '../schema.js';
+          import { tracks, submissions, posts, settings, sources } from '../schema.js';
           import { ADMIN_IDS } from '../lib/config.js';
           import { isAdmin, nowIso, setSetting, getSetting, delSetting, parseTimes, buildMainMenu, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
 
@@ -184,6 +260,22 @@ jobs:
                 await api.sendMessage({ chat_id: message.chat.id, text: '👑 Панель управления:', reply_markup: await buildMainMenu() });
                 return;
               }
+
+              if (state === 'add_source') {
+                let channelId = text;
+                let title = text;
+                try {
+                  const chat = await api.getChat({ chat_id: text });
+                  channelId = String(chat.id);
+                  title = chat.title || text;
+                } catch(e) {}
+                
+                await db.insert(sources).values({ channelId, title, addedAt: nowIso() }).run();
+                await delSetting(`state_${uid}`);
+                await api.sendMessage({ chat_id: message.chat.id, text: `✅ Источник добавлен: ${title}` });
+                await api.sendMessage({ chat_id: message.chat.id, text: '👑 Панель управления:', reply_markup: await buildMainMenu() });
+                return;
+              }
             }
 
             if (text.startsWith('/')) return;
@@ -217,13 +309,13 @@ jobs:
           }
           EOF
           
-          # 4. ОБРАБОТЧИК КНОПОК (С УДАЛЕНИЕМ ИЗ ОЧЕРЕДИ)
+          # ОБРАБОТЧИК КНОПОК (С рандомным выбором для ручной публикации)
           cat > tgcloud/handlers/callback_query.js << 'EOF'
           import { db } from 'sdk';
           import { eq, isNull, asc } from 'sdk/db';
           import { api } from 'sdk';
-          import { tracks, posts, submissions } from '../schema.js';
-          import { TARGET_CHAT_ID } from '../lib/config.js';
+          import { tracks, posts, submissions, sources } from '../schema.js';
+          import { TARGET_CHAT_ID, ADMIN_IDS } from '../lib/config.js';
           import { isAdmin, nowIso, pickCaption, setRandomReaction, setSetting, delSetting, getMusicTimes, getPostTimes, buildMainMenu, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
 
           async function publishMusic(fileId, title, performer) {
@@ -255,7 +347,30 @@ jobs:
               return edit('👑 Панель управления:', await buildMainMenu());
             }
 
-            // ОЧЕРЕДЬ МУЗЫКИ С КНОПКАМИ УДАЛЕНИЯ
+            if (data === 'm:sources') {
+              const rows = await db.select().from(sources).all();
+              const kb = rows.map(r => [{ text: `❌ ${r.title}`, callback_data: `del_src:${r.id}` }]);
+              kb.push([{ text: '➕ Добавить канал', callback_data: 'src:add' }]);
+              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
+              return edit(`📡 Источники (нажмите, чтобы удалить):\nОткуда бот будет брать музыку.`, { inline_keyboard: kb });
+            }
+
+            if (data === 'src:add') {
+              await setSetting(`state_${uid}`, 'add_source');
+              return edit('✏️ Отправь юзернейм канала (например, @music_channel) или его числовой ID (-100...).\n\n⚠️ ВАЖНО: Бот должен быть добавлен в этот канал как администратор!', cancelKb);
+            }
+
+            if (data.startsWith('del_src:')) {
+              const id = Number.parseInt(data.split(':')[1], 10);
+              await db.delete(sources).where(eq(sources.id, id)).run();
+              
+              const rows = await db.select().from(sources).all();
+              const kb = rows.map(r => [{ text: `❌ ${r.title}`, callback_data: `del_src:${r.id}` }]);
+              kb.push([{ text: '➕ Добавить канал', callback_data: 'src:add' }]);
+              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
+              return edit(`✅ Удалено.\n📡 Источники:`, { inline_keyboard: kb });
+            }
+
             if (data === 'm:q') {
               const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).all();
               if (!rows.length) return edit('🎵 Очередь пуста.', backKb);
@@ -264,7 +379,6 @@ jobs:
               return edit(`🎵 В очереди (нажмите, чтобы удалить):`, { inline_keyboard: kb });
             }
 
-            // ОЧЕРЕДЬ ПОСТОВ С КНОПКАМИ УДАЛЕНИЯ
             if (data === 'm:pq') {
               const rows = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).all();
               if (!rows.length) return edit('📝 Очередь постов пуста.', backKb);
@@ -277,7 +391,6 @@ jobs:
             if (data.startsWith('del_m:')) {
               const id = Number.parseInt(data.split(':')[1], 10);
               await db.delete(tracks).where(eq(tracks.id, id)).run();
-              // Перерисовываем очередь
               const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).all();
               if (!rows.length) return edit('✅ Удалено. 🎵 Очередь пуста.', backKb);
               const kb = rows.slice(0, 20).map(r => [{ text: `❌ ${r.title || '—'}`, callback_data: `del_m:${r.id}` }]);
@@ -329,12 +442,16 @@ jobs:
             }
 
             if (data === 'm:pub') {
-              const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).limit(1).all();
-              if (!rows.length) return edit('📭 Очередь пуста.', backKb);
+              // РУЧНАЯ ПУБЛИКАЦИЯ: Берем случайный трек
+              const allTracks = await db.select().from(tracks).where(isNull(tracks.playedAt)).all();
+              if (!allTracks.length) return edit('📭 Очередь пуста.', backKb);
+              
+              const randomTrack = allTracks[Math.floor(Math.random() * allTracks.length)];
+              
               try {
-                await publishMusic(rows[0].fileId, rows[0].title, rows[0].performer);
-                await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, rows[0].id)).run();
-                await edit('✅ Трек опубликован.', backKb);
+                await publishMusic(randomTrack.fileId, randomTrack.title, randomTrack.performer);
+                await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, randomTrack.id)).run();
+                await edit('✅ Трек опубликован (случайный).', backKb);
               } catch (e) { await edit('❌ Ошибка: ' + (e?.message || 'неизвестно'), backKb); }
               return;
             }
@@ -370,74 +487,6 @@ jobs:
               try { await api.deleteMessage({ chat_id: msg.chat.id, message_id: msg.message_id }); } catch (_) {}
               return;
             }
-          }
-          EOF
-
-          # 5. ПЛАНИРОВЩИК (С ДОГОНОМ ЗАДЕРЖЕК GITHUB ACTIONS)
-          cat > tgcloud/endpoints/tick.js << 'EOF'
-          import { db, api } from 'sdk';
-          import { eq, isNull, asc } from 'sdk/db';
-          import { tracks, posts } from '../schema.js';
-          import { TARGET_CHAT_ID, TIMEZONE } from '../lib/config.js';
-          import { nowIso, getMusicTimes, getPostTimes, pickCaption, setRandomReaction, getSetting, setSetting } from '../lib/helpers.js';
-
-          function localParts(date, tz) {
-            const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
-            const v = Object.fromEntries(p.map(x => [x.type, x.value]));
-            return { day: `${v.year}-${v.month}-${v.day}`, hm: `${v.hour}:${v.minute}` };
-          }
-
-          // Ищем самый поздний слот, время которого уже наступило
-          function getLatestPassedSlot(timesList, currentHm) {
-            const currentMins = parseInt(currentHm.split(':')[0]) * 60 + parseInt(currentHm.split(':')[1]);
-            const pastSlots = timesList.map(t => {
-              const [h, m] = t.split(':').map(Number);
-              return { str: t, mins: h * 60 + m };
-            }).filter(t => t.mins <= currentMins).sort((a, b) => b.mins - a.mins);
-            return pastSlots.length > 0 ? pastSlots[0].str : null;
-          }
-
-          export default async function () {
-            const { day, hm } = localParts(new Date(), TIMEZONE);
-            const musicTimes = await getMusicTimes();
-            const postTimes = await getPostTimes();
-            const result = { ok: true, day, hm };
-
-            const latestMusic = getLatestPassedSlot(musicTimes, hm);
-            if (latestMusic) {
-              const slotId = `m:${day}:${latestMusic}`;
-              if ((await getSetting('last_slot_music')) !== slotId) {
-                const rows = await db.select().from(tracks).where(isNull(tracks.playedAt)).orderBy(asc(tracks.id)).limit(1).all();
-                if (rows.length) {
-                  try {
-                    const caption = await pickCaption();
-                    const m = await api.sendAudio({ chat_id: TARGET_CHAT_ID, audio: rows[0].fileId, title: rows[0].title || undefined, performer: rows[0].performer || undefined, caption, disable_notification: true });
-                    await setRandomReaction(m.message_id);
-                    await db.update(tracks).set({ playedAt: nowIso() }).where(eq(tracks.id, rows[0].id)).run();
-                    result.music = 'published';
-                    await setSetting('last_slot_music', slotId);
-                  } catch (e) { result.music = 'error'; result.musicError = e?.message; return result; }
-                } else { result.music = 'empty'; }
-              }
-            }
-
-            const latestPost = getLatestPassedSlot(postTimes, hm);
-            if (latestPost) {
-              const slotId = `p:${day}:${latestPost}`;
-              if ((await getSetting('last_slot_post')) !== slotId) {
-                const rows = await db.select().from(posts).where(isNull(posts.publishedAt)).orderBy(asc(posts.id)).limit(1).all();
-                if (rows.length) {
-                  try {
-                    await api.copyMessage({ chat_id: TARGET_CHAT_ID, from_chat_id: rows[0].sourceChatId, message_id: rows[0].sourceMessageId, disable_notification: true });
-                    await db.update(posts).set({ publishedAt: nowIso() }).where(eq(posts.id, rows[0].id)).run();
-                    result.post = 'published';
-                    await setSetting('last_slot_post', slotId);
-                  } catch (e) { result.post = 'error'; result.postError = e?.message; return result; }
-                } else { result.post = 'empty'; }
-              }
-            }
-
-            return result;
           }
           EOF
           
