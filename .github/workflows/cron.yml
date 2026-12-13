@@ -29,10 +29,8 @@ jobs:
           cat > tgcloud/lib/helpers.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull } from 'sdk/db';
-          import { settings, tracks, posts, submissions, sources } from '../schema.js';
+          import { settings, tracks, posts, submissions } from '../schema.js';
           import { TARGET_CHAT_ID, ADMIN_IDS, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES, FALLBACK_EMOJI } from './config.js';
-
-          export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';
 
           export function isAdmin(uid) { return ADMIN_IDS.includes(Number(uid)); }
           export function nowIso() { return new Date().toISOString(); }
@@ -136,7 +134,6 @@ jobs:
               if (lastSlotSetting !== slotId) {
                 if (allTracks.length > 0) {
                   try {
-                    // ВЫБИРАЕМ СЛУЧАЙНЫЙ ТРЕК
                     const trackToPublish = allTracks[Math.floor(Math.random() * allTracks.length)];
                     
                     const caption = await pickCaption();
