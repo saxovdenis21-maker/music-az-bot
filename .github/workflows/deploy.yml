@@ -70,6 +70,8 @@ jobs:
           import { settings, tracks, posts, submissions } from '../schema.js';
           import { TARGET_CHAT_ID, ADMIN_IDS, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES, FALLBACK_EMOJI } from './config.js';
 
+          export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES }; // ВОТ ЭТА СТРОЧКА БЫЛА ПОТЕРЯНА
+
           export function isAdmin(uid) { return ADMIN_IDS.includes(Number(uid)); }
           export function nowIso() { return new Date().toISOString(); }
 
