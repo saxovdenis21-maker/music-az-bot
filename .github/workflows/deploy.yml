@@ -62,22 +62,13 @@ jobs:
             addedAt: text('added_at').notNull(),
             publishedAt: text('published_at'),
           });
-
-          export const sources = table('sources', {
-            id: integer('id').primaryKey({ autoIncrement: true }),
-            channelId: text('channel_id').notNull(),
-            title: text('title'),
-            addedAt: text('added_at').notNull(),
-          });
           EOF
 
           cat > tgcloud/lib/helpers.js << 'EOF'
           import { db, api } from 'sdk';
           import { eq, isNull } from 'sdk/db';
-          import { settings, tracks, posts, submissions, sources } from '../schema.js';
+          import { settings, tracks, posts, submissions } from '../schema.js';
           import { TARGET_CHAT_ID, ADMIN_IDS, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES, FALLBACK_EMOJI } from './config.js';
-
-          export { DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from './config.js';
 
           export function isAdmin(uid) { return ADMIN_IDS.includes(Number(uid)); }
           export function nowIso() { return new Date().toISOString(); }
@@ -148,13 +139,11 @@ jobs:
             const musicRow = await db.select().from(tracks).where(isNull(tracks.playedAt)).all();
             const postsRow = await db.select().from(posts).where(isNull(posts.publishedAt)).all();
             const pendingRow = await db.select().from(submissions).where(eq(submissions.status, 'pending')).all();
-            const sourcesRow = await db.select().from(sources).all();
             
             return {
               inline_keyboard: [
                 [{ text: `🎵 Музыка: ${musicRow.length}`, callback_data: 'm:q' }, { text: `📝 Посты: ${postsRow.length}`, callback_data: 'm:pq' }],
                 [{ text: `📥 Модерация: ${pendingRow.length}`, callback_data: 'm:p' }, { text: '▶️ Опубликовать трек', callback_data: 'm:pub' }],
-                [{ text: `📡 Источники (${sourcesRow.length})`, callback_data: 'm:sources' }],
                 [{ text: '⏰ Расписание музыки', callback_data: 'm:sch' }, { text: '📅 Расписание постов', callback_data: 'm:psch' }],
                 [{ text: '▶️ Опубликовать пост сейчас', callback_data: 'm:ppub' }]
               ]
@@ -162,40 +151,11 @@ jobs:
           }
           EOF
 
-          # ОБРАБОТЧИК КАНАЛОВ (Скрывает источник и текст)
-          cat > tgcloud/handlers/channel_post.js << 'EOF'
-          import { db, api } from 'sdk';
-          import { eq } from 'sdk/db';
-          import { sources } from '../schema.js';
-          import { TARGET_CHAT_ID } from '../lib/config.js';
-          import { pickCaption, setRandomReaction, nowIso } from '../lib/helpers.js';
-
-          export default async function (message) {
-            const source = await db.select().from(sources).where(eq(sources.channelId, String(message.chat.id))).get();
-            if (!source) return;
-            if (message.audio) {
-              try {
-                const caption = await pickCaption();
-                const sent = await api.sendAudio({
-                  chat_id: TARGET_CHAT_ID,
-                  audio: message.audio.file_id,
-                  title: message.audio.title || undefined,
-                  performer: message.audio.performer || undefined,
-                  caption: caption,
-                  disable_notification: true,
-                });
-                await setRandomReaction(sent.message_id);
-              } catch (e) {}
-            }
-          }
-          EOF
-
-          # ОБРАБОТЧИК СООБЩЕНИЙ
           cat > tgcloud/handlers/message.js << 'EOF'
           import { db } from 'sdk';
           import { eq, asc } from 'sdk/db';
           import { api } from 'sdk';
-          import { tracks, submissions, posts, settings, sources } from '../schema.js';
+          import { tracks, submissions, posts, settings } from '../schema.js';
           import { ADMIN_IDS } from '../lib/config.js';
           import { isAdmin, nowIso, setSetting, getSetting, delSetting, parseTimes, buildMainMenu, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
 
@@ -260,22 +220,6 @@ jobs:
                 await api.sendMessage({ chat_id: message.chat.id, text: '👑 Панель управления:', reply_markup: await buildMainMenu() });
                 return;
               }
-
-              if (state === 'add_source') {
-                let channelId = text;
-                let title = text;
-                try {
-                  const chat = await api.getChat({ chat_id: text });
-                  channelId = String(chat.id);
-                  title = chat.title || text;
-                } catch(e) {}
-                
-                await db.insert(sources).values({ channelId, title, addedAt: nowIso() }).run();
-                await delSetting(`state_${uid}`);
-                await api.sendMessage({ chat_id: message.chat.id, text: `✅ Источник добавлен: ${title}` });
-                await api.sendMessage({ chat_id: message.chat.id, text: '👑 Панель управления:', reply_markup: await buildMainMenu() });
-                return;
-              }
             }
 
             if (text.startsWith('/')) return;
@@ -309,12 +253,11 @@ jobs:
           }
           EOF
           
-          # ОБРАБОТЧИК КНОПОК (С рандомным выбором для ручной публикации)
           cat > tgcloud/handlers/callback_query.js << 'EOF'
           import { db } from 'sdk';
           import { eq, isNull, asc } from 'sdk/db';
           import { api } from 'sdk';
-          import { tracks, posts, submissions, sources } from '../schema.js';
+          import { tracks, posts, submissions } from '../schema.js';
           import { TARGET_CHAT_ID, ADMIN_IDS } from '../lib/config.js';
           import { isAdmin, nowIso, pickCaption, setRandomReaction, setSetting, delSetting, getMusicTimes, getPostTimes, buildMainMenu, DEFAULT_MUSIC_TIMES, DEFAULT_POST_TIMES } from '../lib/helpers.js';
 
@@ -345,30 +288,6 @@ jobs:
             if (data === 'm:home') {
               await delSetting(`state_${uid}`);
               return edit('👑 Панель управления:', await buildMainMenu());
-            }
-
-            if (data === 'm:sources') {
-              const rows = await db.select().from(sources).all();
-              const kb = rows.map(r => [{ text: `❌ ${r.title}`, callback_data: `del_src:${r.id}` }]);
-              kb.push([{ text: '➕ Добавить канал', callback_data: 'src:add' }]);
-              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
-              return edit(`📡 Источники (нажмите, чтобы удалить):\nОткуда бот будет брать музыку.`, { inline_keyboard: kb });
-            }
-
-            if (data === 'src:add') {
-              await setSetting(`state_${uid}`, 'add_source');
-              return edit('✏️ Отправь юзернейм канала (например, @music_channel) или его числовой ID (-100...).\n\n⚠️ ВАЖНО: Бот должен быть добавлен в этот канал как администратор!', cancelKb);
-            }
-
-            if (data.startsWith('del_src:')) {
-              const id = Number.parseInt(data.split(':')[1], 10);
-              await db.delete(sources).where(eq(sources.id, id)).run();
-              
-              const rows = await db.select().from(sources).all();
-              const kb = rows.map(r => [{ text: `❌ ${r.title}`, callback_data: `del_src:${r.id}` }]);
-              kb.push([{ text: '➕ Добавить канал', callback_data: 'src:add' }]);
-              kb.push([{ text: '◀️ Назад', callback_data: 'm:home' }]);
-              return edit(`✅ Удалено.\n📡 Источники:`, { inline_keyboard: kb });
             }
 
             if (data === 'm:q') {
@@ -442,7 +361,6 @@ jobs:
             }
 
             if (data === 'm:pub') {
-              // РУЧНАЯ ПУБЛИКАЦИЯ: Берем случайный трек
               const allTracks = await db.select().from(tracks).where(isNull(tracks.playedAt)).all();
               if (!allTracks.length) return edit('📭 Очередь пуста.', backKb);
               
